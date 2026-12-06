@@ -16,10 +16,15 @@ decides (`Direction`). Each is declared once beside its code as an
 xmip-core's one shape — and opened through that declaration, so the
 standard module's manifest (`xmip-core-unit`) is written from it.
 
+No node runs a prepare unit yet: Preparation Steps on Ports and Locations
+are [decided, not built](../../../../doc/architecture/estate-map.md#artifact-steps),
+and a node refuses to start a Port or Location that attaches one. The units
+are built and proven by their own tests and `xmip-core-unit`'s.
+
 | Unit | Does | Settings |
 | --- | --- | --- |
 | `Compression` | decompresses on receive, compresses on send | `format` gzip, zlib, deflate, zstd or zip; `level` fastest, default, best; `entry`, a zip entry's name; `ceiling`, the most bytes one Stream decompresses to; `ratio`, the most bytes made per byte read; `direction` |
-| `CharacterEncoding` | reads the far end's encoding into UTF-8 on receive, writes it on send | `encoding`, any WHATWG label or `utf-16le`, `utf-16be`, `utf-32le`, `utf-32be`; `direction` |
+| `CharacterEncoding` | reads the far end's encoding into UTF-8 on receive, writes it on send | `encoding`, any WHATWG (Web Hypertext Application Technology Working Group) label or `utf-16le`, `utf-16be`, `utf-32le`, `utf-32be`; `direction` |
 | `TransferEncoding` | decodes Base 64 on receive, encodes it on send | `format` base64 or base64url; `line_length`; `direction` |
 | `TextNormalization` | keeps, removes or adds the byte order mark, rewrites line endings | `byte_order_mark`; `line_ending` |
 | `Encryption` | decrypts on receive, encrypts on send | `format` openpgp, cms, jose; `engine`; `key`; `recipients`; `direction` |
@@ -33,11 +38,9 @@ kilobyte through each within the millisecond rule.
 
 **A step keeps what it works in.** Its pieces, its compressor and its
 decoder are made on its first Stream and reset for each after it
-(`xcore::kept`), never made again: until 2026-11-05 every Stream made its
-own, zlib built about 200 KiB of tables to compress a kilobyte, and once
-state that large was freed, every unit after it paid for fresh pages. A
-kilobyte both ways went from 100–360 µs to 4–40 µs. zstd's compressor is
-the one exception: `ruzstd` makes it for every Stream and gives no way to
+(`xcore::kept`), never made again, so a kilobyte passes both ways in
+microseconds rather than paying for zlib's 200 KiB of tables each time.
+zstd's compressor is the one exception: `ruzstd` makes it for every Stream and gives no way to
 keep it.
 
 **Strict.** Character Encoding refuses bytes that are not the named
@@ -62,14 +65,16 @@ and read here (`gzip.rs`), and so is a zip entry (`zip.rs`), one entry
 being one Stream; zstd is `ruzstd`'s, Rust both ways, where the `zstd`
 crate binds the C library; the WHATWG encodings, Base 64 and the Unicode
 forms are `xmip-core-library-codec`'s (`codec::charset`, the one decoding
-the XML reader's edge reads through too, over `encoding_rs`). None reaches a network (ADR-0045, amendment
-2026-10-22).
+the XML (Extensible Markup Language) reader's edge reads through too, over
+`encoding_rs`). None reaches a
+network (ADR-0045, amendment 2026-10-22).
 
 **Engines.** Encryption and Signature work through an engine of the format
 a step names, chosen by its `engine`: a technology of this capability
 behind `protection::ProtectionEngine`, mounted beside `.src` (ADR-0049) and
 handed in by the module that links it. The first is `rpgp`, for OpenPGP.
-CMS and JOSE have no engine yet, and a step naming one is refused when it
+CMS (Cryptographic Message Syntax) and JOSE (JSON Object Signing and
+Encryption) have no engine yet, and a step naming one is refused when it
 is opened. Keys are files the step names; nothing is looked up over a
 network — no key server, no online revocation check.
 
