@@ -145,19 +145,17 @@ fn local_header(input: &mut impl Read) -> Result<Local, PrepareError> {
 /// field is full, then the compressed size).
 fn zip64_size(extra: &[u8], original: u32, compressed: u64) -> Option<u64> {
     let mut rest = extra;
-    while rest.len() >= 4 {
-        let id = u16::from_le_bytes([rest[0], rest[1]]);
-        let size = usize::from(u16::from_le_bytes([rest[2], rest[3]]));
-        let body = rest.get(4..4 + size)?;
-        if id == ZIP64 {
+    while let Some(([i0, i1, s0, s1], after)) = rest.split_first_chunk::<4>() {
+        let (body, next) = after.split_at_checked(usize::from(u16::from_le_bytes([*s0, *s1])))?;
+        if u16::from_le_bytes([*i0, *i1]) == ZIP64 {
             let skip = if original == u32::MAX { 8 } else { 0 };
-            let field = body.get(skip..skip + 8);
+            let field = body.get(skip..).and_then(<[u8]>::first_chunk::<8>);
             return Some(match (compressed == u64::from(u32::MAX), field) {
-                (true, Some(field)) => u64::from_le_bytes(field.try_into().ok()?),
+                (true, Some(field)) => u64::from_le_bytes(*field),
                 _ => compressed,
             });
         }
-        rest = &rest[4 + size..];
+        rest = next;
     }
     None
 }
@@ -300,5 +298,33 @@ impl Write for Counted<'_> {
 
     fn flush(&mut self) -> io::Result<()> {
         self.inner.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_zip64_size_is_read_past_other_fields_and_only_where_it_is_whole() {
+        let mut extra = vec![0x99, 0x99, 2, 0, 0xaa, 0xbb];
+        extra.extend_from_slice(&ZIP64.to_le_bytes());
+        extra.extend_from_slice(&16u16.to_le_bytes());
+        extra.extend_from_slice(&7u64.to_le_bytes());
+        extra.extend_from_slice(&(5u64 << 32).to_le_bytes());
+        let full = u64::from(u32::MAX);
+        assert_eq!(zip64_size(&extra, u32::MAX, full), Some(5 << 32));
+        assert_eq!(zip64_size(&extra, 3, full), Some(7), "no original first");
+        assert_eq!(
+            zip64_size(&extra, u32::MAX, 9),
+            Some(9),
+            "a size of its own"
+        );
+        assert_eq!(zip64_size(&extra[..6], u32::MAX, full), None, "none there");
+        assert_eq!(zip64_size(&extra[..12], u32::MAX, full), None, "cut short");
+        let mut short = extra[..10].to_vec();
+        short.extend_from_slice(&7u64.to_le_bytes());
+        short[8] = 8;
+        assert_eq!(zip64_size(&short, u32::MAX, full), Some(full), "no room");
     }
 }

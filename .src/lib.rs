@@ -174,7 +174,7 @@ mod units {
             for unit in UNITS {
                 assert!(crate::DECLARATIONS.contains(&unit.declaration));
                 assert!(std::ptr::eq(
-                    super::unit(unit.declaration.name).expect("found"),
+                    super::unit(unit.declaration.name).expect("every unit should be found"),
                     unit
                 ));
             }
@@ -189,9 +189,11 @@ mod units {
                 &[("speed".into(), Given::Integer(1))],
             )
             .err()
-            .expect("refused");
+            .expect("a setting not declared should refuse");
             assert!(refused.to_string().contains("speed"), "{refused}");
-            let refused = open("Nothing", Stage::Receive, &[]).err().expect("refused");
+            let refused = open("Nothing", Stage::Receive, &[])
+                .err()
+                .expect("a name no unit has should refuse");
             assert!(refused.to_string().contains("'Nothing'"), "{refused}");
         }
     }

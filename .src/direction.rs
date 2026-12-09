@@ -2,7 +2,7 @@
 //! it for the far end. One rule for every unit, so Compression, Character
 //! Encoding and the rest decide it alike.
 
-use crate::{Stage, Values};
+use crate::{PrepareError, Stage, Values};
 
 /// Which way a unit works on the Stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,23 +19,27 @@ pub use crate::declaration::DIRECTION as SETTING;
 
 impl Direction {
     /// The direction a unit called `unit` works in at `stage`: the
-    /// step's `direction` where it gives one, as `words` spell the two
-    /// ways (inward first), else inward on receive and outward on send.
+    /// step's `direction` where it gives one, as `inward` and `outward`
+    /// spell the two ways, else inward on receive and outward on send.
     /// Process Preparation has no way of its own, so a step there names
     /// one.
     ///
     /// # Errors
     /// A step at Process Preparation that names no direction, in words.
-    pub fn of(unit: &str, stage: Stage, values: &Values, words: [&str; 2]) -> Result<Self, String> {
+    pub fn of(
+        unit: &str,
+        stage: Stage,
+        values: &Values,
+        [inward, outward]: [&str; 2],
+    ) -> Result<Self, PrepareError> {
         match (values.optional_text(SETTING), stage) {
-            (Some(word), _) if word == words[0] => Ok(Self::Inward),
+            (Some(word), _) if word == inward => Ok(Self::Inward),
             (Some(_), _) | (None, Stage::Send) => Ok(Self::Outward),
             (None, Stage::Receive) => Ok(Self::Inward),
-            (None, Stage::Process) => Err(format!(
+            (None, Stage::Process) => Err(PrepareError::new(format!(
                 "the unit '{unit}' at Process Preparation needs its direction: \
-                 '{}' or '{}'",
-                words[0], words[1]
-            )),
+                 '{inward}' or '{outward}'"
+            ))),
         }
     }
 }
@@ -63,21 +67,33 @@ mod tests {
             .iter()
             .map(|(name, value)| ((*name).to_string(), Given::Text((*value).to_string())))
             .collect();
-        DECLARED.read(Applies::Both, &given).expect("reads")
+        DECLARED
+            .read(Applies::Both, &given)
+            .expect("the declared direction should read")
     }
 
     #[test]
     fn receive_undoes_send_does_and_a_step_may_say_otherwise() {
         let none = values(&[]);
         let of = |stage, values: &Values| Direction::of("Example", stage, values, ["undo", "do"]);
-        assert_eq!(of(Stage::Receive, &none).expect("ok"), Direction::Inward);
-        assert_eq!(of(Stage::Send, &none).expect("ok"), Direction::Outward);
-        let refused = of(Stage::Process, &none).expect_err("needs one");
-        assert!(refused.contains("'undo' or 'do'"), "{refused}");
-        let doing = values(&[(SETTING, "do")]);
-        assert_eq!(of(Stage::Receive, &doing).expect("ok"), Direction::Outward);
         assert_eq!(
-            of(Stage::Process, &values(&[(SETTING, "undo")])).expect("ok"),
+            of(Stage::Receive, &none).expect("receive should undo"),
+            Direction::Inward
+        );
+        assert_eq!(
+            of(Stage::Send, &none).expect("send should do"),
+            Direction::Outward
+        );
+        let refused = of(Stage::Process, &none).expect_err("process should need one");
+        assert!(refused.message.contains("'undo' or 'do'"), "{refused}");
+        let doing = values(&[(SETTING, "do")]);
+        assert_eq!(
+            of(Stage::Receive, &doing).expect("a step's direction should be taken"),
+            Direction::Outward
+        );
+        assert_eq!(
+            of(Stage::Process, &values(&[(SETTING, "undo")]))
+                .expect("a step's direction should be taken"),
             Direction::Inward
         );
     }

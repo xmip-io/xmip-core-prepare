@@ -141,23 +141,35 @@ fn header(input: &mut dyn BufRead) -> Result<(), PrepareError> {
     }
     for field in [FILE_NAME, COMMENT] {
         if flags & field != 0 {
-            let mut ended = Vec::new();
-            Read::take(&mut *input, MOST_TEXT)
-                .read_until(0, &mut ended)
-                .map_err(|error| failed(&error))?;
-            if ended.last() != Some(&0) {
-                return Err(refused(if ended.len() as u64 == MOST_TEXT {
-                    "a gzip member's name or comment runs past 64 KiB"
-                } else {
-                    "the gzip Stream ends inside a member"
-                }));
-            }
+            skip_text(input)?;
         }
     }
     if flags & HEADER_CRC != 0 {
         skip(input, 2)?;
     }
     Ok(())
+}
+
+/// Read past a name or a comment and the NUL that ends it, looked for in
+/// the input's own buffer: nothing of it is kept.
+fn skip_text(input: &mut dyn BufRead) -> Result<(), PrepareError> {
+    let mut left = MOST_TEXT;
+    loop {
+        let piece = input.fill_buf().map_err(|error| failed(&error))?;
+        if piece.is_empty() {
+            return Err(refused("the gzip Stream ends inside a member"));
+        }
+        let room = usize::try_from(left).unwrap_or(usize::MAX).min(piece.len());
+        if let Some(at) = piece[..room].iter().position(|&byte| byte == 0) {
+            input.consume(at + 1);
+            return Ok(());
+        }
+        input.consume(room);
+        left -= room as u64;
+        if left == 0 {
+            return Err(refused("a gzip member's name or comment runs past 64 KiB"));
+        }
+    }
 }
 
 fn skip(input: &mut dyn BufRead, length: u64) -> Result<(), PrepareError> {

@@ -28,19 +28,20 @@ const BOUND: usize = 16 * 1024 * 1024;
 /// `length` bytes taken out by `unit` at send and back in at receive, the
 /// two ends joined by a pipe so neither end's output is ever whole.
 fn both_ways(unit: &str, settings: &[(&str, &str)], length: u64) -> Sink {
-    let outward = open(unit, Stage::Send, &given(settings)).expect("opens at send");
-    let inward = open(unit, Stage::Receive, &given(settings)).expect("opens at receive");
-    let (mut reading, mut writing) = io::pipe().expect("a pipe");
+    let outward = open(unit, Stage::Send, &given(settings)).expect("the unit should open at send");
+    let inward =
+        open(unit, Stage::Receive, &given(settings)).expect("the unit should open at receive");
+    let (mut reading, mut writing) = io::pipe().expect("a pipe should open");
     let sending = thread::spawn(move || {
         outward
             .prepare(&mut Made { at: 0, length }, &mut writing)
-            .expect("prepared at send");
+            .expect("the Stream should prepare at send");
     });
     let mut sink = Sink::default();
     inward
         .prepare(&mut reading, &mut sink)
-        .expect("prepared at receive");
-    sending.join().expect("the send end");
+        .expect("the Stream should prepare at receive");
+    sending.join().expect("the send end should not panic");
     sink
 }
 
@@ -54,7 +55,7 @@ fn every_unit_carries_a_large_stream_in_bounded_memory() {
         },
         &mut expected,
     )
-    .expect("made");
+    .expect("the made text should count");
     for (unit, settings) in CARRIED {
         let settings: Vec<(&str, &str)> = settings.to_vec();
         let started = Instant::now();

@@ -35,11 +35,13 @@ impl Pieces {
     }
 }
 
+// The shape every unit's open has (`node::unit::Open`): its refusal is text.
 fn open(stage: Stage, values: &Values) -> Result<Box<dyn Prepare>, String> {
     Ok(Box::new(TransferEncoding {
         url: values.text("format") == "base64url",
         line: usize::try_from(values.integer("line_length")).unwrap_or(0),
-        direction: Direction::of(NAME, stage, values, ["decode", "encode"])?,
+        direction: Direction::of(NAME, stage, values, ["decode", "encode"])
+            .map_err(|refused| refused.message)?,
         kept: Kept::new(Pieces::new),
     }))
 }
@@ -87,14 +89,19 @@ impl TransferEncoding {
             if self.line == 0 {
                 output.write_all(spelled.as_bytes()).map_err(failed)?;
             } else {
+                // A line at a time: Base 64 is ASCII, so a line is cut
+                // anywhere.
                 lines.clear();
-                for character in spelled.chars() {
+                let mut rest = spelled.as_str();
+                while !rest.is_empty() {
                     if column == self.line {
                         lines.push_str("\r\n");
                         column = 0;
                     }
-                    lines.push(character);
-                    column += 1;
+                    let (line, after) = rest.split_at(rest.len().min(self.line - column));
+                    lines.push_str(line);
+                    column += line.len();
+                    rest = after;
                 }
                 output.write_all(lines.as_bytes()).map_err(failed)?;
             }
@@ -142,10 +149,14 @@ impl TransferEncoding {
                 digits.len() / 4 * 4
             };
             if whole > 0 && !(padded && read != 0) {
+                // A byte past ASCII is a character of two bytes here, and
+                // a cut inside one is never Base 64: all that is held is
+                // handed to the decoder, which refuses it.
+                let held = digits.get(..whole).unwrap_or(digits.as_str());
                 let bytes = if self.url {
-                    codec::base64::decode_url(&digits[..whole])
+                    codec::base64::decode_url(held)
                 } else {
-                    codec::base64::decode(&digits[..whole])
+                    codec::base64::decode(held)
                 }
                 .map_err(|refusal| refused(format!("{refusal} near byte {read_so_far}")))?;
                 output.write_all(&bytes).map_err(failed)?;
@@ -177,52 +188,58 @@ mod tests {
     use crate::{prepared, text};
     use xcore::settings::Given;
 
+    fn encoded(given: &[(&str, Given)], bytes: &[u8]) -> Vec<u8> {
+        prepared(NAME, Stage::Send, given, bytes).expect("the bytes should encode")
+    }
+
+    fn decoded(given: &[(&str, Given)], text: &[u8]) -> Vec<u8> {
+        prepared(NAME, Stage::Receive, given, text).expect("the text should decode")
+    }
+
     #[test]
     fn bytes_are_encoded_on_send_and_decoded_on_receive() {
-        let bytes: Vec<u8> = (0..=255).collect();
-        let encoded = prepared(NAME, Stage::Send, &[], &bytes).expect("encoded");
+        let bytes = Vec::from_fn(256, |at| {
+            u8::try_from(at).expect("a byte should be under 256")
+        });
+        let encoded = encoded(&[], &bytes);
         assert_eq!(encoded, codec::base64::encode(&bytes).as_bytes());
-        assert_eq!(
-            prepared(NAME, Stage::Receive, &[], &encoded).expect("decoded"),
-            bytes
-        );
+        assert_eq!(decoded(&[], &encoded), bytes);
     }
 
     #[test]
     fn lines_are_wrapped_and_read_back_over_their_breaks() {
         let bytes = vec![0xA5u8; 200];
         let given = [("line_length", Given::Integer(76))];
-        let encoded = prepared(NAME, Stage::Send, &given, &bytes).expect("encoded");
+        let encoded = encoded(&given, &bytes);
         let text_lines: Vec<&[u8]> = encoded.split(|byte| *byte == b'\n').collect();
         assert!(
             text_lines.iter().all(|line| line.len() <= 77),
             "{text_lines:?}"
         );
         assert_eq!(
-            prepared(NAME, Stage::Receive, &given, &encoded).expect("decoded"),
-            bytes
+            text_lines.iter().map(|line| line.len()).collect::<Vec<_>>(),
+            [77, 77, 77, 40]
         );
+        assert_eq!(decoded(&given, &encoded), bytes);
     }
 
     #[test]
     fn the_url_alphabet_is_written_without_padding() {
         let given = [("format", text("base64url"))];
-        let encoded = prepared(NAME, Stage::Send, &given, b"\xFB\xFF").expect("encoded");
-        assert_eq!(encoded, b"-_8");
-        assert_eq!(
-            prepared(NAME, Stage::Receive, &given, b"-_8").expect("decoded"),
-            b"\xFB\xFF"
-        );
+        assert_eq!(encoded(&given, b"\xFB\xFF"), b"-_8");
+        assert_eq!(decoded(&given, b"-_8"), b"\xFB\xFF");
     }
 
     #[test]
     fn text_after_the_padding_and_a_foreign_character_are_refused() {
-        let refused = prepared(NAME, Stage::Receive, &[], b"QQ==QQ==").expect_err("after");
+        let refused = prepared(NAME, Stage::Receive, &[], b"QQ==QQ==")
+            .expect_err("text after the padding should refuse");
         assert!(
             refused.to_string().contains("follows the padding"),
             "{refused}"
         );
-        let refused = prepared(NAME, Stage::Receive, &[], b"QQ*=").expect_err("foreign");
+        let refused = prepared(NAME, Stage::Receive, &[], b"QQ*=")
+            .expect_err("a character outside the alphabet should refuse");
         assert!(
             refused.to_string().starts_with("TransferEncoding:"),
             "{refused}"
@@ -230,15 +247,26 @@ mod tests {
     }
 
     #[test]
+    fn a_byte_past_ascii_is_refused_wherever_a_piece_is_cut() {
+        for text in [&b"QQQ\xC3"[..], b"Q\xC3QQ", b"QQQQ\xC3QQ"] {
+            let refused = prepared(NAME, Stage::Receive, &[], text)
+                .expect_err("a byte past ASCII should refuse");
+            assert!(
+                refused
+                    .to_string()
+                    .starts_with("TransferEncoding: not base 64"),
+                "{refused}"
+            );
+        }
+    }
+
+    #[test]
     fn a_stream_longer_than_a_piece_is_spelled_as_one() {
-        let bytes: Vec<u8> = (0..CHUNK * 3 + 7)
-            .map(|at| u8::try_from(at % 253).expect("below 253"))
-            .collect();
-        let encoded = prepared(NAME, Stage::Send, &[], &bytes).expect("encoded");
+        let bytes = Vec::from_fn(CHUNK * 3 + 7, |at| {
+            u8::try_from(at % 253).expect("a remainder of 253 should be a byte")
+        });
+        let encoded = encoded(&[], &bytes);
         assert_eq!(encoded, codec::base64::encode(&bytes).as_bytes());
-        assert_eq!(
-            prepared(NAME, Stage::Receive, &[], &encoded).expect("decoded"),
-            bytes
-        );
+        assert_eq!(decoded(&[], &encoded), bytes);
     }
 }

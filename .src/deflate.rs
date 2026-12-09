@@ -182,7 +182,7 @@ mod tests {
                 &mut &text[..],
                 &mut packed,
             )
-            .expect("deflated");
+            .expect("the text should deflate");
             packed.extend_from_slice(b"after");
             let mut source = &packed[..];
             let mut reading = Reading::new(&mut source, &mut read);
@@ -195,10 +195,12 @@ mod tests {
                 &mut reading,
                 &mut back,
             )
-            .expect("inflated");
+            .expect("what was deflated should inflate");
             assert_eq!(back, text);
             let mut after = Vec::new();
-            reading.read_to_end(&mut after).expect("what follows");
+            reading
+                .read_to_end(&mut after)
+                .expect("what follows the stream should read");
             assert_eq!(after, b"after", "what follows the stream is left");
         }
     }

@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use crate::declaration::{ENCRYPTION, SIGNATURE};
 use crate::direction::Direction;
-use crate::{Prepare, Stage, Values};
+use crate::{Prepare, PrepareError, Stage, Values};
 
 /// The keys a step names, read when it is opened.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -38,13 +38,21 @@ pub trait ProtectionEngine: Send + Sync {
     ///
     /// # Errors
     /// A key cannot be read or is not one the format takes, in words.
-    fn encryption(&self, direction: Direction, keys: &Keys) -> Result<Box<dyn Prepare>, String>;
+    fn encryption(
+        &self,
+        direction: Direction,
+        keys: &Keys,
+    ) -> Result<Box<dyn Prepare>, PrepareError>;
 
     /// Signature opened: verifying `Inward`, signing `Outward`.
     ///
     /// # Errors
     /// As [`ProtectionEngine::encryption`].
-    fn signature(&self, direction: Direction, keys: &Keys) -> Result<Box<dyn Prepare>, String>;
+    fn signature(
+        &self,
+        direction: Direction,
+        keys: &Keys,
+    ) -> Result<Box<dyn Prepare>, PrepareError>;
 }
 
 /// The engine a step names, of the format it names.
@@ -52,26 +60,26 @@ fn engine<'a>(
     unit: &str,
     engines: &[&'a dyn ProtectionEngine],
     values: &Values,
-) -> Result<&'a dyn ProtectionEngine, String> {
+) -> Result<&'a dyn ProtectionEngine, PrepareError> {
     let (format, named) = (values.text("format"), values.text("engine"));
     engines
         .iter()
         .copied()
         .find(|engine| engine.format() == format && engine.name() == named)
         .ok_or_else(|| {
-            let linked: Vec<String> = engines
+            let linked: Vec<&str> = engines
                 .iter()
                 .filter(|engine| engine.format() == format)
-                .map(|engine| engine.name().to_string())
+                .map(|engine| engine.name())
                 .collect();
-            format!(
-                "{unit}: no {format} engine called '{named}' is in this node; it has {}",
-                if linked.is_empty() {
-                    "none".to_string()
-                } else {
-                    linked.join(", ")
-                }
-            )
+            let linked = if linked.is_empty() {
+                "none".into()
+            } else {
+                linked.join(", ")
+            };
+            PrepareError::new(format!(
+                "{unit}: no {format} engine called '{named}' is in this node; it has {linked}"
+            ))
         })
 }
 
@@ -86,7 +94,8 @@ fn files(text: Option<&str>) -> Vec<PathBuf> {
 }
 
 /// Encryption opened for a step at `stage` with `values`, through one of
-/// `engines`.
+/// `engines`. Its refusal is text, as `node::unit::Open` has it: the
+/// module linking the engines opens the unit through that shape.
 ///
 /// # Errors
 /// No engine of the format is called as the step names, the step names no
@@ -96,25 +105,32 @@ pub fn open_encryption(
     stage: Stage,
     values: &Values,
 ) -> Result<Box<dyn Prepare>, String> {
+    encryption(engines, stage, values).map_err(|refused| refused.message)
+}
+
+fn encryption(
+    engines: &[&dyn ProtectionEngine],
+    stage: Stage,
+    values: &Values,
+) -> Result<Box<dyn Prepare>, PrepareError> {
     let direction = Direction::of(ENCRYPTION, stage, values, ["decrypt", "encrypt"])?;
     let keys = Keys {
         own: values.optional_text("key").map(PathBuf::from),
         theirs: files(values.optional_text("recipients")),
     };
     match direction {
-        Direction::Inward if keys.own.is_none() => {
-            return Err(format!("{ENCRYPTION}: decrypting needs this end's `key`"));
-        }
-        Direction::Outward if keys.theirs.is_empty() => {
-            return Err(format!("{ENCRYPTION}: encrypting needs the `recipients`"));
-        }
-        _ => {}
+        Direction::Inward if keys.own.is_none() => Err(PrepareError::new(format!(
+            "{ENCRYPTION}: decrypting needs this end's `key`"
+        ))),
+        Direction::Outward if keys.theirs.is_empty() => Err(PrepareError::new(format!(
+            "{ENCRYPTION}: encrypting needs the `recipients`"
+        ))),
+        _ => engine(ENCRYPTION, engines, values)?.encryption(direction, &keys),
     }
-    engine(ENCRYPTION, engines, values)?.encryption(direction, &keys)
 }
 
 /// Signature opened for a step at `stage` with `values`, through one of
-/// `engines`.
+/// `engines`, its refusal text as [`open_encryption`]'s is.
 ///
 /// # Errors
 /// As [`open_encryption`].
@@ -123,19 +139,26 @@ pub fn open_signature(
     stage: Stage,
     values: &Values,
 ) -> Result<Box<dyn Prepare>, String> {
+    signature(engines, stage, values).map_err(|refused| refused.message)
+}
+
+fn signature(
+    engines: &[&dyn ProtectionEngine],
+    stage: Stage,
+    values: &Values,
+) -> Result<Box<dyn Prepare>, PrepareError> {
     let direction = Direction::of(SIGNATURE, stage, values, ["verify", "sign"])?;
     let keys = Keys {
         own: values.optional_text("key").map(PathBuf::from),
         theirs: files(values.optional_text("signers")),
     };
     match direction {
-        Direction::Inward if keys.theirs.is_empty() => {
-            return Err(format!("{SIGNATURE}: verifying needs the `signers`"));
-        }
-        Direction::Outward if keys.own.is_none() => {
-            return Err(format!("{SIGNATURE}: signing needs this end's `key`"));
-        }
-        _ => {}
+        Direction::Inward if keys.theirs.is_empty() => Err(PrepareError::new(format!(
+            "{SIGNATURE}: verifying needs the `signers`"
+        ))),
+        Direction::Outward if keys.own.is_none() => Err(PrepareError::new(format!(
+            "{SIGNATURE}: signing needs this end's `key`"
+        ))),
+        _ => engine(SIGNATURE, engines, values)?.signature(direction, &keys),
     }
-    engine(SIGNATURE, engines, values)?.signature(direction, &keys)
 }

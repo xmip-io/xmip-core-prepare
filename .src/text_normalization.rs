@@ -36,9 +36,12 @@ struct TextNormalization {
     kept: Kept<(Vec<u8>, Vec<u8>)>,
 }
 
-// The shape every unit's open has (`node::unit::Unit`); this one refuses
+// The shape every unit's open has (`node::unit::Open`); this one refuses
 // nothing its declaration has not refused already.
-#[allow(clippy::unnecessary_wraps)]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the shape every unit's open has, node::unit::Open"
+)]
 fn open(_: Stage, values: &Values) -> Result<Box<dyn Prepare>, String> {
     Ok(Box::new(TextNormalization {
         mark: match values.text("byte_order_mark") {
@@ -156,7 +159,7 @@ mod tests {
             .iter()
             .map(|(name, value)| (*name, text(value)))
             .collect();
-        prepared(NAME, Stage::Receive, &given, input).expect("normalized")
+        prepared(NAME, Stage::Receive, &given, input).expect("the text should normalize")
     }
 
     #[test]
@@ -203,7 +206,7 @@ mod tests {
         // The first piece is CHUNK bytes and ends on the CR.
         let given = [("line_ending", text("lf"))];
         assert_eq!(
-            prepared(NAME, Stage::Send, &given, &input).expect("normalized"),
+            prepared(NAME, Stage::Send, &given, &input).expect("the text should normalize"),
             expected
         );
     }
