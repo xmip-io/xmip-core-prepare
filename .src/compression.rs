@@ -154,11 +154,13 @@ impl Prepare for Compression {
             // so of `level`.
             Coder::Made => {
                 ruzstd::encoding::compress(
-                    input,
-                    output,
+                    &mut *input,
+                    &mut *output,
                     ruzstd::encoding::CompressionLevel::Fastest,
                 );
-                Ok(())
+                output
+                    .flush()
+                    .map_err(|failed| PrepareError::of_io(NAME, &failed))
             }
         })
     }

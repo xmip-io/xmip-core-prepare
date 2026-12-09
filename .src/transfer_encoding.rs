@@ -7,11 +7,19 @@ use std::io::{Read, Write};
 
 use crate::declaration::{TRANSFER_ENCODING as NAME, TRANSFER_ENCODING_UNIT};
 use crate::direction::Direction;
-use crate::{CHUNK, Prepare, PrepareError, PrepareUnit, Stage, Values};
+use crate::{CHUNK, Prepare, PrepareError, PrepareUnit, Stage, Values, filled, overfilled};
 use xcore::kept::Kept;
 
 /// Transfer encoding, as the standard module declares it.
 pub const UNIT: PrepareUnit = PrepareUnit::new(TRANSFER_ENCODING_UNIT, open);
+
+/// The bytes spelled at a time: whole groups of three, so only the last
+/// piece can carry padding.
+const GROUPED: usize = CHUNK / 4 * 3;
+
+/// Room for a piece's text: a piece spelled with its line breaks, or what
+/// decoding holds over to the next.
+const SPELLED: usize = CHUNK + CHUNK / 2;
 
 struct TransferEncoding {
     url: bool,
@@ -30,7 +38,7 @@ impl Pieces {
     fn new() -> Self {
         Self {
             read: vec![0u8; CHUNK],
-            text: String::with_capacity(CHUNK + CHUNK / 2),
+            text: String::with_capacity(SPELLED),
         }
     }
 }
@@ -73,18 +81,22 @@ impl TransferEncoding {
         output: &mut dyn Write,
     ) -> Result<(), PrepareError> {
         let failed = |failed: std::io::Error| PrepareError::of_io(NAME, &failed);
-        let chunk = &mut pieces.read[..CHUNK / 4 * 3];
+        let chunk = pieces
+            .read
+            .get_mut(..GROUPED)
+            .ok_or_else(|| failed(overfilled()))?;
         let lines = &mut pieces.text;
-        let mut column = 0;
+        let mut column = 0usize;
         loop {
             let held = fill(input, chunk).map_err(failed)?;
             if held == 0 {
                 break;
             }
+            let piece = filled(chunk, held).map_err(failed)?;
             let spelled = if self.url {
-                codec::base64::encode_url_unpadded(&chunk[..held])
+                codec::base64::encode_url_unpadded(piece)
             } else {
-                codec::base64::encode(&chunk[..held])
+                codec::base64::encode(piece)
             };
             if self.line == 0 {
                 output.write_all(spelled.as_bytes()).map_err(failed)?;
@@ -98,9 +110,11 @@ impl TransferEncoding {
                         lines.push_str("\r\n");
                         column = 0;
                     }
-                    let (line, after) = rest.split_at(rest.len().min(self.line - column));
+                    // The column never passes the line's length.
+                    let (line, after) =
+                        rest.split_at(rest.len().min(self.line.saturating_sub(column)));
                     lines.push_str(line);
-                    column += line.len();
+                    column = column.saturating_add(line.len());
                     rest = after;
                 }
                 output.write_all(lines.as_bytes()).map_err(failed)?;
@@ -130,23 +144,24 @@ impl TransferEncoding {
         let mut read_so_far = 0u64;
         loop {
             let read = input.read(chunk).map_err(failed)?;
-            for &byte in &chunk[..read] {
+            for &byte in filled(chunk, read).map_err(failed)? {
                 if byte == b'\r' || byte == b'\n' {
                     continue;
                 }
                 if padded && byte != b'=' {
-                    return Err(refused(format!(
+                    return Err(refused(format_args!(
                         "text follows the padding near byte {read_so_far}"
                     )));
                 }
                 padded |= byte == b'=';
                 digits.push(char::from(byte));
             }
-            read_so_far += read as u64;
+            // Only ever said in a refusal, so held at the top.
+            read_so_far = read_so_far.saturating_add(read as u64);
             let whole = if read == 0 {
                 digits.len()
             } else {
-                digits.len() / 4 * 4
+                (digits.len() / 4).saturating_mul(4)
             };
             if whole > 0 && !(padded && read != 0) {
                 // A byte past ASCII is a character of two bytes here, and
@@ -158,7 +173,7 @@ impl TransferEncoding {
                 } else {
                     codec::base64::decode(held)
                 }
-                .map_err(|refusal| refused(format!("{refusal} near byte {read_so_far}")))?;
+                .map_err(|refusal| refused(format_args!("{refusal} near byte {read_so_far}")))?;
                 output.write_all(&bytes).map_err(failed)?;
                 digits.drain(..whole);
             }
@@ -172,14 +187,17 @@ impl TransferEncoding {
 
 /// Fill `into` from `input` as far as it goes: short only at the end.
 fn fill(input: &mut dyn Read, into: &mut [u8]) -> std::io::Result<usize> {
-    let mut held = 0;
-    while held < into.len() {
-        match input.read(&mut into[held..])? {
-            0 => break,
-            read => held += read,
+    let mut held = 0usize;
+    loop {
+        let room = into.get_mut(held..).ok_or_else(overfilled)?;
+        if room.is_empty() {
+            return Ok(held);
+        }
+        match input.read(room)? {
+            0 => return Ok(held),
+            read => held = held.checked_add(read).ok_or_else(overfilled)?,
         }
     }
-    Ok(held)
 }
 
 #[cfg(test)]

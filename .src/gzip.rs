@@ -75,10 +75,11 @@ pub(crate) fn write_member(
     deflate(compress, read, written, &mut reading, output).map_err(|error| failed(&error))?;
     // ISIZE is the length modulo 2^32 (section 2.3.1).
     let length = u32::try_from(reading.read & u64::from(u32::MAX)).unwrap_or_default();
-    let mut trailer = [0u8; 8];
-    trailer[..4].copy_from_slice(&reading.crc.sum().to_le_bytes());
-    trailer[4..].copy_from_slice(&length.to_le_bytes());
-    output.write_all(&trailer).map_err(|error| failed(&error))?;
+    let [c0, c1, c2, c3] = reading.crc.sum().to_le_bytes();
+    let [l0, l1, l2, l3] = length.to_le_bytes();
+    output
+        .write_all(&[c0, c1, c2, c3, l0, l1, l2, l3])
+        .map_err(|error| failed(&error))?;
     output.flush().map_err(|error| failed(&error))
 }
 
@@ -128,10 +129,10 @@ fn header(input: &mut dyn BufRead) -> Result<(), PrepareError> {
             io::ErrorKind::UnexpectedEof => refused("the Stream is not gzip"),
             _ => failed(&error),
         })?;
-    if fixed[..3] != MAGIC {
+    let [id1, id2, method, flags, ..] = fixed;
+    if [id1, id2, method] != MAGIC {
         return Err(refused("the Stream is not gzip"));
     }
-    let flags = fixed[3];
     if flags & EXTRA != 0 {
         let mut length = [0u8; 2];
         input
@@ -160,12 +161,14 @@ fn skip_text(input: &mut dyn BufRead) -> Result<(), PrepareError> {
             return Err(refused("the gzip Stream ends inside a member"));
         }
         let room = usize::try_from(left).unwrap_or(usize::MAX).min(piece.len());
-        if let Some(at) = piece[..room].iter().position(|&byte| byte == 0) {
-            input.consume(at + 1);
+        if let Some(at) = piece.iter().take(room).position(|&byte| byte == 0) {
+            // The NUL is a byte of the piece, so one past it is no further
+            // than the piece's end.
+            input.consume(at.saturating_add(1));
             return Ok(());
         }
         input.consume(room);
-        left -= room as u64;
+        left = left.saturating_sub(room as u64);
         if left == 0 {
             return Err(refused("a gzip member's name or comment runs past 64 KiB"));
         }

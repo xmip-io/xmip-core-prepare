@@ -20,8 +20,12 @@ use codec::unicode::Form;
 
 use crate::declaration::{CHARACTER_ENCODING as NAME, CHARACTER_ENCODING_UNIT};
 use crate::direction::Direction;
-use crate::{CHUNK, Prepare, PrepareError, PrepareUnit, Stage, Values};
+use crate::{CHUNK, Prepare, PrepareError, PrepareUnit, Stage, Values, filled, overfilled};
 use xcore::kept::Kept;
+
+/// Room for a piece three times longer than read, the most UTF-8 a byte of
+/// any encoding becomes, and a character over.
+const WRITTEN: usize = CHUNK * 3 + 16;
 
 /// Character encoding, as the standard module declares it.
 pub const UNIT: PrepareUnit = PrepareUnit::new(CHARACTER_ENCODING_UNIT, open);
@@ -45,8 +49,7 @@ struct CharacterEncoding {
 /// What a step reads and writes text in, kept between Streams.
 struct Pieces {
     read: Vec<u8>,
-    /// Room for a piece three times longer than read: the most UTF-8 a
-    /// byte of any encoding becomes.
+    /// What a piece is written as: [`WRITTEN`] bytes.
     written: Vec<u8>,
 }
 
@@ -54,7 +57,7 @@ impl Pieces {
     fn new() -> Self {
         Self {
             read: vec![0u8; CHUNK],
-            written: vec![0u8; CHUNK * 3 + 16],
+            written: vec![0u8; WRITTEN],
         }
     }
 }
@@ -133,23 +136,24 @@ fn decode(
         read: chunk,
         written: text,
     } = pieces;
+    // Only ever said in a refusal, so held at the top.
     let mut offset = 0u64;
     loop {
         let read = input.read(chunk).map_err(|failed| io(&failed))?;
         let last = read == 0;
-        let mut rest = &chunk[..read];
+        let mut rest = filled(chunk, read).map_err(|failed| io(&failed))?;
         loop {
             let (result, consumed, written) = decoder.decode(rest, text, last);
             output
-                .write_all(&text[..written])
+                .write_all(filled(text, written).map_err(|failed| io(&failed))?)
                 .map_err(|failed| io(&failed))?;
-            offset += consumed as u64;
-            rest = &rest[consumed..];
+            offset = offset.saturating_add(consumed as u64);
+            rest = rest.get(consumed..).ok_or_else(|| io(&overfilled()))?;
             match result {
                 Decoded::InputEmpty => break,
                 Decoded::OutputFull => {}
                 Decoded::Malformed(length) => {
-                    return Err(refused(format!(
+                    return Err(refused(format_args!(
                         "the bytes are not {} near byte {}",
                         encoding.name(),
                         offset.saturating_sub(u64::from(length))
@@ -180,14 +184,14 @@ fn encode(
         loop {
             let (result, consumed, written) = encoder.encode(rest, bytes, last);
             output
-                .write_all(&bytes[..written])
+                .write_all(filled(bytes, written).map_err(|failed| io(&failed))?)
                 .map_err(|failed| io(&failed))?;
-            rest = &rest[consumed..];
+            rest = rest.get(consumed..).ok_or_else(|| io(&overfilled()))?;
             match result {
                 Encoded::InputEmpty => break,
                 Encoded::OutputFull => {}
                 Encoded::Unmappable(character) => {
-                    return Err(refused(format!(
+                    return Err(refused(format_args!(
                         "{} cannot write U+{:04X}",
                         encoding.name(),
                         u32::from(character)
@@ -211,19 +215,27 @@ fn decode_form(
     // A UTF-32 code unit is four bytes and stands alone, so a piece cut on
     // a multiple of four reads by itself.
     let chunk = &mut pieces.read;
-    let mut held = 0;
+    let mut held = 0usize;
     loop {
-        let read = input
-            .read(&mut chunk[held..])
-            .map_err(|failed| io(&failed))?;
-        held += read;
-        let whole = if read == 0 { held } else { held / 4 * 4 };
-        let text = form.decode(&chunk[..whole]).map_err(refused)?;
+        let room = chunk.get_mut(held..).ok_or_else(|| io(&overfilled()))?;
+        let read = input.read(room).map_err(|failed| io(&failed))?;
+        held = held.checked_add(read).ok_or_else(|| io(&overfilled()))?;
+        let piece = filled(chunk, held).map_err(|failed| io(&failed))?;
+        let whole = if read == 0 {
+            held
+        } else {
+            (held / 4).saturating_mul(4)
+        };
+        let text = form
+            .decode(piece.get(..whole).unwrap_or(piece))
+            .map_err(refused)?;
         output
             .write_all(text.as_bytes())
             .map_err(|failed| io(&failed))?;
+        // `whole` is no more than `held`, and `held` no more than the chunk,
+        // as `filled` found.
         chunk.copy_within(whole..held, 0);
-        held -= whole;
+        held = held.saturating_sub(whole);
         if read == 0 {
             return output.flush().map_err(|failed| io(&failed));
         }
@@ -275,31 +287,41 @@ impl<'a> Utf8Pieces<'a> {
 
     /// The next piece, and whether it is the last.
     fn next(&mut self, input: &mut dyn Read) -> Result<(&str, bool), PrepareError> {
+        // What was handed out is no more than what was held, and that no
+        // more than the chunk, as the last piece found.
         self.chunk.copy_within(self.handed..self.held, 0);
-        self.held -= self.handed;
-        let read = input
-            .read(&mut self.chunk[self.held..])
-            .map_err(|failed| io(&failed))?;
-        let total = self.held + read;
+        self.held = self.held.saturating_sub(self.handed);
+        self.handed = 0;
+        let room = self
+            .chunk
+            .get_mut(self.held..)
+            .ok_or_else(|| io(&overfilled()))?;
+        let read = input.read(room).map_err(|failed| io(&failed))?;
+        let total = self
+            .held
+            .checked_add(read)
+            .ok_or_else(|| io(&overfilled()))?;
         let last = read == 0;
-        let bytes = &self.chunk[..total];
-        let piece = match std::str::from_utf8(bytes) {
+        let bytes = filled(self.chunk, total).map_err(|failed| io(&failed))?;
+        let piece = match str::from_utf8(bytes) {
             Ok(piece) => piece,
             // An incomplete character at the end waits for the next piece;
             // what comes before it is UTF-8, as the error says.
-            Err(error) if error.error_len().is_none() && !last => {
-                std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap_or_default()
-            }
+            Err(error) if error.error_len().is_none() && !last => bytes
+                .get(..error.valid_up_to())
+                .and_then(|valid| str::from_utf8(valid).ok())
+                .unwrap_or_default(),
             Err(error) => {
-                return Err(refused(format!(
+                return Err(refused(format_args!(
                     "the text is not UTF-8 near byte {}",
-                    self.offset + error.valid_up_to() as u64
+                    self.offset.saturating_add(error.valid_up_to() as u64)
                 )));
             }
         };
         self.held = total;
         self.handed = piece.len();
-        self.offset += piece.len() as u64;
+        // Only ever said in a refusal, so held at the top.
+        self.offset = self.offset.saturating_add(piece.len() as u64);
         Ok((piece, last))
     }
 }

@@ -15,7 +15,7 @@ pub enum Direction {
     Outward,
 }
 
-pub use crate::declaration::DIRECTION as SETTING;
+use crate::declaration::DIRECTION as SETTING;
 
 impl Direction {
     /// The direction a unit called `unit` works in at `stage`: the
