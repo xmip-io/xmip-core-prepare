@@ -11,7 +11,7 @@ at — a Receive Preparation, a Process Preparation or a Send Preparation —
 and handed that stage (the owner, 2026-10-22: *It is just an enum away what
 it does in what situation*). On receive it undoes what the far end did, on
 send it does it; at process, or wherever a step says so, its `direction`
-decides (`Direction`). Each is declared once beside its code as an
+decides (`Direction`). Each is declared once beside its code as a
 `xmip-core-node` `unit::Unit` — name, capability, stages, settings in
 xmip-core's one shape — and opened through that declaration, so the
 standard module's manifest (`xmip-core-unit`) is written from it.
