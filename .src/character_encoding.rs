@@ -299,10 +299,11 @@ impl<'a> Utf8Pieces<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{prepared, text};
+    use crate::prepared;
+    use xcore::settings::given;
 
     fn at(stage: Stage, encoding: &str, input: &[u8]) -> Result<Vec<u8>, PrepareError> {
-        prepared(NAME, stage, &[("encoding", text(encoding))], input)
+        prepared(NAME, stage, &[given("encoding", encoding)], input)
     }
 
     #[test]

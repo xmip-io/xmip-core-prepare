@@ -43,7 +43,7 @@ impl Direction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xcore::settings::{Applies, Given, Kind, Presence, Setting, Settings};
+    use xcore::settings::{Applies, Given, Kind, Presence, Setting, Settings, given};
 
     const DECLARED: &Settings = &Settings {
         technology: "Example",
@@ -58,12 +58,12 @@ mod tests {
         }],
     };
 
-    fn values(given: &[(&str, &str)]) -> Values {
-        let given: Vec<(String, Given)> = given
+    fn values(pairs: &[(&str, &str)]) -> Values {
+        let pairs: Vec<(String, Given)> = pairs
             .iter()
-            .map(|(name, value)| ((*name).to_string(), Given::Text((*value).to_string())))
+            .map(|(name, value)| given(*name, *value))
             .collect();
-        DECLARED.read(Applies::Both, &given).expect("reads")
+        DECLARED.read(Applies::Both, &pairs).expect("reads")
     }
 
     #[test]

@@ -149,14 +149,15 @@ impl Lines<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{prepared, text};
+    use crate::prepared;
+    use xcore::settings::{Given, given};
 
-    fn normalized(given: &[(&str, &str)], input: &[u8]) -> Vec<u8> {
-        let given: Vec<(&str, xcore::settings::Given)> = given
+    fn normalized(pairs: &[(&str, &str)], input: &[u8]) -> Vec<u8> {
+        let pairs: Vec<(String, Given)> = pairs
             .iter()
-            .map(|(name, value)| (*name, text(value)))
+            .map(|(name, value)| given(*name, *value))
             .collect();
-        prepared(NAME, Stage::Receive, &given, input).expect("normalized")
+        prepared(NAME, Stage::Receive, &pairs, input).expect("normalized")
     }
 
     #[test]
@@ -201,7 +202,7 @@ mod tests {
         let mut expected = vec![b'x'; CHUNK - 1];
         expected.extend_from_slice(b"\ny");
         // The first piece is CHUNK bytes and ends on the CR.
-        let given = [("line_ending", text("lf"))];
+        let given = [given("line_ending", "lf")];
         assert_eq!(
             prepared(NAME, Stage::Send, &given, &input).expect("normalized"),
             expected

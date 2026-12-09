@@ -224,13 +224,13 @@ impl Compression {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{prepared, text};
-    use xcore::settings::Given;
+    use crate::prepared;
+    use xcore::settings::{Given, given};
 
     const TEXT: &[u8] = b"<Order><Line>one</Line><Line>two</Line></Order>\n";
 
     fn both_ways(format: &str) {
-        let given = [("format", text(format))];
+        let given = [given("format", format)];
         let compressed = prepared(NAME, Stage::Send, &given, TEXT).expect("compressed");
         assert_ne!(compressed, TEXT, "{format}");
         let back = prepared(NAME, Stage::Receive, &given, &compressed).expect("back");
@@ -254,14 +254,14 @@ mod tests {
         let compressed = prepared(
             NAME,
             Stage::Process,
-            &[("direction", text("compress")), ("level", text("best"))],
+            &[given("direction", "compress"), given("level", "best")],
             TEXT,
         )
         .expect("compressed");
         let back = prepared(
             NAME,
             Stage::Process,
-            &[("direction", text("decompress"))],
+            &[given("direction", "decompress")],
             &compressed,
         )
         .expect("back");
@@ -271,7 +271,7 @@ mod tests {
     #[test]
     fn what_is_not_compressed_as_named_is_refused_in_words() {
         for format in crate::declaration::COMPRESSION_FORMATS {
-            let refused = prepared(NAME, Stage::Receive, &[("format", text(format))], TEXT)
+            let refused = prepared(NAME, Stage::Receive, &[given("format", *format)], TEXT)
                 .expect_err("not compressed");
             assert!(
                 refused.to_string().starts_with("Compression:"),
@@ -280,11 +280,11 @@ mod tests {
         }
     }
 
-    /// `input` decompressed as `format` with `given` besides: the verdict,
-    /// and how many bytes reached the output before it.
-    fn inflated(format: &str, given: &[(&str, Given)], input: &[u8]) -> (String, usize) {
-        let mut settings = vec![("format".to_string(), text(format))];
-        settings.extend(given.iter().map(|(n, v)| ((*n).to_string(), v.clone())));
+    /// `input` decompressed as `format` with `besides` given too: the
+    /// verdict, and how many bytes reached the output before it.
+    fn inflated(format: &str, besides: &[(String, Given)], input: &[u8]) -> (String, usize) {
+        let mut settings = vec![given("format", format)];
+        settings.extend_from_slice(besides);
         let unit = crate::open(NAME, Stage::Receive, &settings).expect("opens");
         let mut output = Vec::new();
         let verdict = unit.prepare(&mut &input[..], &mut output);
@@ -298,7 +298,7 @@ mod tests {
     fn a_compression_bomb_is_refused_at_the_ratio_before_it_is_out() {
         let zeros = vec![0u8; 8 << 20];
         for format in crate::declaration::COMPRESSION_FORMATS {
-            let given = [("format", text(format))];
+            let given = [given("format", *format)];
             let bomb = prepared(NAME, Stage::Send, &given, &zeros).expect("compressed");
             let (refused, out) = inflated(format, &[], &bomb);
             assert!(refused.contains("to 1"), "{format}: {refused}");
@@ -306,7 +306,7 @@ mod tests {
                 out <= (1 << 20) + 2 * CHUNK,
                 "{format}: {out} bytes out first"
             );
-            let wide = [("ratio", Given::Integer(1_000_000))];
+            let wide = [("ratio".to_string(), Given::Integer(1_000_000))];
             assert_eq!(inflated(format, &wide, &bomb), (String::new(), zeros.len()));
         }
     }
@@ -314,9 +314,9 @@ mod tests {
     #[test]
     fn the_output_ceiling_is_a_step_s_to_set() {
         for format in crate::declaration::COMPRESSION_FORMATS {
-            let given = [("format", text(format))];
+            let given = [given("format", *format)];
             let compressed = prepared(NAME, Stage::Send, &given, TEXT).expect("compressed");
-            let low = [("ceiling", Given::Integer(16))];
+            let low = [("ceiling".to_string(), Given::Integer(16))];
             let (refused, out) = inflated(format, &low, &compressed);
             assert!(
                 refused.ends_with("bytes is over the 16 bytes this step decompresses"),
@@ -340,7 +340,7 @@ mod tests {
 
     #[test]
     fn a_gzip_stream_of_two_members_reads_as_one() {
-        let given = [("format", text("gzip"))];
+        let given = [given("format", "gzip")];
         let mut two = prepared(NAME, Stage::Send, &given, b"one ").expect("first");
         two.extend(prepared(NAME, Stage::Send, &given, b"two").expect("second"));
         let back = prepared(NAME, Stage::Receive, &given, &two).expect("both");

@@ -174,8 +174,8 @@ fn fill(input: &mut dyn Read, into: &mut [u8]) -> std::io::Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{prepared, text};
-    use xcore::settings::Given;
+    use crate::prepared;
+    use xcore::settings::{Given, given};
 
     #[test]
     fn bytes_are_encoded_on_send_and_decoded_on_receive() {
@@ -191,7 +191,7 @@ mod tests {
     #[test]
     fn lines_are_wrapped_and_read_back_over_their_breaks() {
         let bytes = vec![0xA5u8; 200];
-        let given = [("line_length", Given::Integer(76))];
+        let given = [("line_length".to_string(), Given::Integer(76))];
         let encoded = prepared(NAME, Stage::Send, &given, &bytes).expect("encoded");
         let text_lines: Vec<&[u8]> = encoded.split(|byte| *byte == b'\n').collect();
         assert!(
@@ -206,7 +206,7 @@ mod tests {
 
     #[test]
     fn the_url_alphabet_is_written_without_padding() {
-        let given = [("format", text("base64url"))];
+        let given = [given("format", "base64url")];
         let encoded = prepared(NAME, Stage::Send, &given, b"\xFB\xFF").expect("encoded");
         assert_eq!(encoded, b"-_8");
         assert_eq!(

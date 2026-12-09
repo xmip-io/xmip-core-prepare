@@ -147,22 +147,12 @@ mod units {
     pub(crate) fn prepared(
         name: &str,
         stage: Stage,
-        given: &[(&str, Given)],
+        given: &[(String, Given)],
         input: &[u8],
     ) -> Result<Vec<u8>, PrepareError> {
-        let given: Vec<(String, Given)> = given
-            .iter()
-            .map(|(name, value)| ((*name).to_string(), value.clone()))
-            .collect();
         let mut output = Vec::new();
-        open(name, stage, &given)?.prepare(&mut &input[..], &mut output)?;
+        open(name, stage, given)?.prepare(&mut &input[..], &mut output)?;
         Ok(output)
-    }
-
-    /// A text setting, as a step gives it.
-    #[cfg(test)]
-    pub(crate) fn text(value: &str) -> Given {
-        Given::Text(value.to_string())
     }
 
     #[cfg(test)]

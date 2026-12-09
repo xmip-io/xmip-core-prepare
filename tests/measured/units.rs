@@ -54,11 +54,9 @@ impl Write for Sink {
 pub fn given(settings: &[(&str, &str)]) -> Vec<(String, Given)> {
     settings
         .iter()
-        .map(|(name, value)| {
-            let value = value
-                .parse()
-                .map_or_else(|_| Given::Text((*value).to_string()), Given::Integer);
-            ((*name).to_string(), value)
+        .map(|(name, value)| match value.parse() {
+            Ok(number) => ((*name).to_string(), Given::Integer(number)),
+            Err(_) => xcore::settings::given(*name, *value),
         })
         .collect()
 }
