@@ -1,4 +1,11 @@
 #![forbid(unsafe_code)]
+// A Party's bytes are read here, as gzip, zip, deflate, Base 64 and legacy
+// text, so no count or index taken from them wraps or panics; the tests'
+// own made-up bytes are left to them.
+#![cfg_attr(
+    not(test),
+    warn(clippy::arithmetic_side_effects, clippy::indexing_slicing)
+)]
 
 //! Preparation: the standard prepare units, each working on a Stream's
 //! bytes and never on a Message (`runtime-model.md` section 8) — before a
@@ -142,6 +149,22 @@ mod units {
     /// How much of a Stream a unit holds at a time where it holds a piece.
     pub(crate) const CHUNK: usize = 64 * 1024;
 
+    /// The first `length` bytes of `bytes`: what a read or a coder said it
+    /// filled, which is never more than it was given, so one that says more
+    /// is refused rather than trusted.
+    ///
+    /// # Errors
+    /// `length` is past the end of `bytes`.
+    pub(crate) fn filled(bytes: &[u8], length: usize) -> std::io::Result<&[u8]> {
+        bytes.get(..length).ok_or_else(overfilled)
+    }
+
+    /// A reader or a coder said it filled more than it was given: the one
+    /// refusal of a count or an offset that does not fit what holds it.
+    pub(crate) fn overfilled() -> std::io::Error {
+        std::io::Error::other("a reader or a coder said it filled more than it was given")
+    }
+
     /// `input` prepared by the unit called `name` at `stage` with `given`.
     #[cfg(test)]
     pub(crate) fn prepared(
@@ -164,11 +187,11 @@ mod units {
             for unit in UNITS {
                 assert!(crate::DECLARATIONS.contains(&unit.declaration));
                 assert!(std::ptr::eq(
-                    super::unit(unit.declaration.name).expect("found"),
+                    super::unit(unit.declaration.name).expect("every unit should be found"),
                     unit
                 ));
             }
-            assert!(super::unit("Nothing").is_none());
+            assert!(unit("Nothing").is_none());
         }
 
         #[test]
@@ -179,9 +202,11 @@ mod units {
                 &[("speed".into(), Given::Integer(1))],
             )
             .err()
-            .expect("refused");
+            .expect("a setting not declared should refuse");
             assert!(refused.to_string().contains("speed"), "{refused}");
-            let refused = open("Nothing", Stage::Receive, &[]).err().expect("refused");
+            let refused = open("Nothing", Stage::Receive, &[])
+                .err()
+                .expect("a name no unit has should refuse");
             assert!(refused.to_string().contains("'Nothing'"), "{refused}");
         }
     }

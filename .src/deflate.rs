@@ -14,6 +14,7 @@ use std::io::{self, BufRead, Read, Write};
 use flate2::{Compress, Crc, Decompress, FlushCompress, FlushDecompress, Status};
 
 use crate::limit::Tally;
+use crate::{filled, overfilled};
 
 /// Compress all of `input` into `output`, read through `read` and written
 /// through `written`.
@@ -36,16 +37,16 @@ pub(crate) fn deflate(
         } else {
             FlushCompress::None
         };
-        let mut rest = &read[..held];
+        let mut rest = filled(read, held)?;
         loop {
             let (before_in, before_out) = (compress.total_in(), compress.total_out());
             let status = compress
                 .compress(rest, written, flush)
                 .map_err(io::Error::other)?;
-            let used = moved(before_in, compress.total_in());
-            let made = moved(before_out, compress.total_out());
-            output.write_all(&written[..made])?;
-            rest = &rest[used..];
+            let used = moved(before_in, compress.total_in())?;
+            let made = moved(before_out, compress.total_out())?;
+            output.write_all(filled(written, made)?)?;
+            rest = rest.get(used..).ok_or_else(overfilled)?;
             if status == Status::StreamEnd {
                 return Ok(());
             }
@@ -81,12 +82,13 @@ pub(crate) fn inflate(
         let status = decompress
             .decompress(piece, written, FlushDecompress::None)
             .map_err(|refused| io::Error::new(io::ErrorKind::InvalidData, refused))?;
-        let used = moved(before_in, decompress.total_in());
-        let made = moved(before_out, decompress.total_out());
+        let used = moved(before_in, decompress.total_in())?;
+        let made = moved(before_out, decompress.total_out())?;
         input.consume(used);
         tally.add(used, made)?;
-        output.write_all(&written[..made])?;
-        total += made as u64;
+        output.write_all(filled(written, made)?)?;
+        // Held under the tally's ceiling, so it never comes near the top.
+        total = total.saturating_add(made as u64);
         if status == Status::StreamEnd {
             return Ok(total);
         }
@@ -100,9 +102,12 @@ pub(crate) fn inflate(
 }
 
 /// How far a running total moved within one call: at most a buffer's
-/// length.
-fn moved(before: u64, after: u64) -> usize {
-    usize::try_from(after - before).unwrap_or(usize::MAX)
+/// length, refused where the coder's totals say otherwise.
+fn moved(before: u64, after: u64) -> io::Result<usize> {
+    after
+        .checked_sub(before)
+        .and_then(|moved| usize::try_from(moved).ok())
+        .ok_or_else(overfilled)
 }
 
 /// The bytes on their way out, checked as they pass: written to the
@@ -128,7 +133,7 @@ impl Write for Checked<'_> {
             Some(output) => output.write(bytes)?,
             None => bytes.len(),
         };
-        self.crc.update(&bytes[..written]);
+        self.crc.update(filled(bytes, written)?);
         Ok(written)
     }
 
@@ -141,6 +146,8 @@ impl Write for Checked<'_> {
 pub(crate) struct CrcReader<'a> {
     pub(crate) inner: &'a mut dyn Read,
     pub(crate) crc: Crc,
+    /// How many: held at the top, which no Stream comes near; a zip entry
+    /// refuses anything past 4 GiB, and gzip writes it modulo 2^32.
     pub(crate) read: u64,
 }
 
@@ -157,8 +164,8 @@ impl<'a> CrcReader<'a> {
 impl Read for CrcReader<'_> {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
         let read = self.inner.read(into)?;
-        self.crc.update(&into[..read]);
-        self.read += read as u64;
+        self.crc.update(filled(into, read)?);
+        self.read = self.read.saturating_add(read as u64);
         Ok(read)
     }
 }
@@ -182,7 +189,7 @@ mod tests {
                 &mut &text[..],
                 &mut packed,
             )
-            .expect("deflated");
+            .expect("the text should deflate");
             packed.extend_from_slice(b"after");
             let mut source = &packed[..];
             let mut reading = Reading::new(&mut source, &mut read);
@@ -195,10 +202,12 @@ mod tests {
                 &mut reading,
                 &mut back,
             )
-            .expect("inflated");
+            .expect("what was deflated should inflate");
             assert_eq!(back, text);
             let mut after = Vec::new();
-            reading.read_to_end(&mut after).expect("what follows");
+            reading
+                .read_to_end(&mut after)
+                .expect("what follows the stream should read");
             assert_eq!(after, b"after", "what follows the stream is left");
         }
     }

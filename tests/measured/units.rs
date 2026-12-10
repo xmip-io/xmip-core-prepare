@@ -9,9 +9,10 @@ use xcore::settings::Given;
 
 /// Text made as it is read, `length` bytes: lines of letters, each ended by
 /// CR LF.
-pub struct Made {
-    pub at: u64,
-    pub length: u64,
+#[derive(Debug)]
+pub(crate) struct Made {
+    pub(crate) at: u64,
+    pub(crate) length: u64,
 }
 
 impl Read for Made {
@@ -31,10 +32,10 @@ impl Read for Made {
 }
 
 /// What was written, counted and summed, never kept.
-#[derive(Default)]
-pub struct Sink {
-    pub length: u64,
-    pub sum: u64,
+#[derive(Debug, Default)]
+pub(crate) struct Sink {
+    pub(crate) length: u64,
+    pub(crate) sum: u64,
 }
 
 impl Write for Sink {
@@ -51,7 +52,8 @@ impl Write for Sink {
     }
 }
 
-pub fn given(settings: &[(&str, &str)]) -> Vec<(String, Given)> {
+/// `settings` as a step gives them: a number as an integer, else text.
+pub(crate) fn given(settings: &[(&str, &str)]) -> Vec<(String, Given)> {
     settings
         .iter()
         .map(|(name, value)| match value.parse() {
@@ -62,7 +64,7 @@ pub fn given(settings: &[(&str, &str)]) -> Vec<(String, Given)> {
 }
 
 /// The units and settings carried, each both ways.
-pub const CARRIED: &[(&str, &[(&str, &str)])] = &[
+pub(crate) const CARRIED: &[(&str, &[(&str, &str)])] = &[
     // The carried text repeats every 64 bytes and compresses past any
     // honest ratio, so the ratio is opened as wide as a step may set it.
     ("Compression", &[("format", "gzip"), ("ratio", "1000000")]),

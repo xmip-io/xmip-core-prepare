@@ -6,7 +6,7 @@
 //! bytes each compressed byte may make, is held once the first mebibyte has
 //! come out, so a small Stream that compresses well is never refused for it.
 //! Their defaults (1 GiB and 200 to 1) are defaults only: a step sets its
-//! own where its partner's Streams are larger or compress better. Both are
+//! own where its Party's Streams are larger or compress better. Both are
 //! refused through `codec::ceiling::within`, the estate's one sentence for a
 //! size over what carries it, below the network so a unit working offline
 //! reaches none.
@@ -78,12 +78,14 @@ impl Tally {
         let bytes = |limit: u64| usize::try_from(limit).unwrap_or(usize::MAX);
         ceiling::within(size, bytes(self.ceiling), "bytes this step decompresses")
             .and_then(|()| {
-                if made <= RATIO_FLOOR {
+                let allowed = bytes(read.saturating_mul(self.ratio));
+                // The carrier is worded only for a refusal, never for every
+                // piece that fits.
+                if made <= RATIO_FLOOR || size <= allowed {
                     return Ok(());
                 }
-                let allowed = read.saturating_mul(self.ratio);
                 let carrier = format!("{read} compressed bytes make at {} to 1", self.ratio);
-                ceiling::within(size, bytes(allowed), &carrier)
+                ceiling::within(size, allowed, &carrier)
             })
             .map_err(|over| io::Error::new(io::ErrorKind::InvalidData, over.message))
     }
@@ -135,15 +137,21 @@ mod tests {
         let tally = Tally::new(limit);
         tally
             .add(10, 1 << 20)
-            .expect("under the floor, whatever the ratio");
-        let over = tally.add(0, 1).expect_err("past the floor at 100 000 to 1");
+            .expect("under the floor, any ratio should pass");
+        let over = tally
+            .add(0, 1)
+            .expect_err("past the floor, 100 000 to 1 should refuse");
         assert!(
             over.to_string()
                 .contains("10 compressed bytes make at 10 to 1")
         );
         let tally = Tally::new(limit);
-        tally.add(1 << 20, 4 << 20).expect("at the ceiling");
-        let over = tally.add(1 << 20, 1).expect_err("one byte over");
+        tally
+            .add(1 << 20, 4 << 20)
+            .expect("the ceiling itself should pass");
+        let over = tally
+            .add(1 << 20, 1)
+            .expect_err("one byte over the ceiling should refuse");
         assert_eq!(
             over.to_string(),
             "4194305 bytes is over the 4194304 bytes this step decompresses"

@@ -24,28 +24,28 @@ fn every_unit_carries_a_small_stream_at_once() {
         // The small Stream measures the units' own work, as a Message pays
         // it: each step opened once, as a node opens it, and no thread or
         // pipe of the harness's in the figure.
-        let outward = open(unit, Stage::Send, &given(&settings)).expect("opens at send");
-        let inward = open(unit, Stage::Receive, &given(&settings)).expect("opens at receive");
+        let outward =
+            open(unit, Stage::Send, &given(&settings)).expect("the unit should open at send");
+        let inward =
+            open(unit, Stage::Receive, &given(&settings)).expect("the unit should open at receive");
         let mut prepared = Vec::new();
-        let rounds: Vec<Duration> = (0..50)
-            .map(|_| {
-                prepared.clear();
-                let started = Instant::now();
-                outward
-                    .prepare(
-                        &mut Made {
-                            at: 0,
-                            length: 1024,
-                        },
-                        &mut prepared,
-                    )
-                    .expect("prepared at send");
-                inward
-                    .prepare(&mut &prepared[..], &mut Sink::default())
-                    .expect("prepared at receive");
-                started.elapsed()
-            })
-            .collect();
+        let rounds = Vec::from_fn(50, |_| {
+            prepared.clear();
+            let started = Instant::now();
+            outward
+                .prepare(
+                    &mut Made {
+                        at: 0,
+                        length: 1024,
+                    },
+                    &mut prepared,
+                )
+                .expect("the Stream should prepare at send");
+            inward
+                .prepare(&mut &prepared[..], &mut Sink::default())
+                .expect("the Stream should prepare at receive");
+            started.elapsed()
+        });
         let spread = xcore::latency::spread(&format!("{unit} {settings:?}, 1 KiB"), rounds);
         assert!(
             spread.fastest_of_five < Duration::from_millis(1),

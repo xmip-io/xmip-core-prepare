@@ -86,6 +86,7 @@ impl Working {
     }
 }
 
+// The shape every unit's open has (`node::unit::Open`): its refusal is text.
 fn open(stage: Stage, values: &Values) -> Result<Box<dyn Prepare>, String> {
     let format = match values.text("format") {
         "gzip" => Format::Gzip,
@@ -99,7 +100,8 @@ fn open(stage: Stage, values: &Values) -> Result<Box<dyn Prepare>, String> {
         "best" => Level::best(),
         _ => Level::default(),
     };
-    let direction = Direction::of(NAME, stage, values, ["decompress", "compress"])?;
+    let direction = Direction::of(NAME, stage, values, ["decompress", "compress"])
+        .map_err(|refused| refused.message)?;
     Ok(Box::new(Compression {
         format,
         level,
@@ -152,11 +154,13 @@ impl Prepare for Compression {
             // so of `level`.
             Coder::Made => {
                 ruzstd::encoding::compress(
-                    input,
-                    output,
+                    &mut *input,
+                    &mut *output,
                     ruzstd::encoding::CompressionLevel::Fastest,
                 );
-                Ok(())
+                output
+                    .flush()
+                    .map_err(|failed| PrepareError::of_io(NAME, &failed))
             }
         })
     }
@@ -229,11 +233,18 @@ mod tests {
 
     const TEXT: &[u8] = b"<Order><Line>one</Line><Line>two</Line></Order>\n";
 
+    /// `input` compressed as `format`.
+    fn compressed(format: &str, input: &[u8]) -> Vec<u8> {
+        prepared(NAME, Stage::Send, &[given("format", format)], input)
+            .expect("the text should compress")
+    }
+
     fn both_ways(format: &str) {
         let given = [given("format", format)];
-        let compressed = prepared(NAME, Stage::Send, &given, TEXT).expect("compressed");
+        let compressed = compressed(format, TEXT);
         assert_ne!(compressed, TEXT, "{format}");
-        let back = prepared(NAME, Stage::Receive, &given, &compressed).expect("back");
+        let back = prepared(NAME, Stage::Receive, &given, &compressed)
+            .expect("what was compressed should decompress");
         assert_eq!(back, TEXT, "{format}");
     }
 
@@ -246,7 +257,8 @@ mod tests {
 
     #[test]
     fn process_preparation_names_its_direction() {
-        let refused = prepared(NAME, Stage::Process, &[], TEXT).expect_err("needs one");
+        let refused = prepared(NAME, Stage::Process, &[], TEXT)
+            .expect_err("process preparation should need a direction");
         assert!(
             refused.to_string().contains("'decompress' or 'compress'"),
             "{refused}"
@@ -257,14 +269,14 @@ mod tests {
             &[given("direction", "compress"), given("level", "best")],
             TEXT,
         )
-        .expect("compressed");
+        .expect("the text should compress");
         let back = prepared(
             NAME,
             Stage::Process,
             &[given("direction", "decompress")],
             &compressed,
         )
-        .expect("back");
+        .expect("what was compressed should decompress");
         assert_eq!(back, TEXT);
     }
 
@@ -272,7 +284,7 @@ mod tests {
     fn what_is_not_compressed_as_named_is_refused_in_words() {
         for format in crate::declaration::COMPRESSION_FORMATS {
             let refused = prepared(NAME, Stage::Receive, &[given("format", *format)], TEXT)
-                .expect_err("not compressed");
+                .expect_err("text that is not compressed should refuse");
             assert!(
                 refused.to_string().starts_with("Compression:"),
                 "{format}: {refused}"
@@ -285,7 +297,7 @@ mod tests {
     fn inflated(format: &str, besides: &[(String, Given)], input: &[u8]) -> (String, usize) {
         let mut settings = vec![given("format", format)];
         settings.extend_from_slice(besides);
-        let unit = crate::open(NAME, Stage::Receive, &settings).expect("opens");
+        let unit = crate::open(NAME, Stage::Receive, &settings).expect("the unit should open");
         let mut output = Vec::new();
         let verdict = unit.prepare(&mut &input[..], &mut output);
         (
@@ -298,8 +310,7 @@ mod tests {
     fn a_compression_bomb_is_refused_at_the_ratio_before_it_is_out() {
         let zeros = vec![0u8; 8 << 20];
         for format in crate::declaration::COMPRESSION_FORMATS {
-            let given = [given("format", *format)];
-            let bomb = prepared(NAME, Stage::Send, &given, &zeros).expect("compressed");
+            let bomb = compressed(format, &zeros);
             let (refused, out) = inflated(format, &[], &bomb);
             assert!(refused.contains("to 1"), "{format}: {refused}");
             assert!(
@@ -314,8 +325,7 @@ mod tests {
     #[test]
     fn the_output_ceiling_is_a_step_s_to_set() {
         for format in crate::declaration::COMPRESSION_FORMATS {
-            let given = [given("format", *format)];
-            let compressed = prepared(NAME, Stage::Send, &given, TEXT).expect("compressed");
+            let compressed = compressed(format, TEXT);
             let low = [("ceiling".to_string(), Given::Integer(16))];
             let (refused, out) = inflated(format, &low, &compressed);
             assert!(
@@ -339,11 +349,34 @@ mod tests {
     }
 
     #[test]
+    fn a_gzip_name_is_read_past_up_to_64_kib_with_its_end() {
+        let member = compressed("gzip", TEXT);
+        let named = |name: &[u8]| {
+            let mut named = member[..10].to_vec();
+            named[3] = 1 << 3;
+            named.extend_from_slice(name);
+            named.extend_from_slice(&member[10..]);
+            inflated("gzip", &[], &named)
+        };
+        assert_eq!(named(b"order.xml\0"), (String::new(), TEXT.len()));
+        let mut longest = vec![b'n'; (64 << 10) - 1];
+        longest.push(0);
+        assert_eq!(named(&longest), (String::new(), TEXT.len()));
+        let (refused, _) = inflated(
+            "gzip",
+            &[],
+            &[0x1f, 0x8b, 8, 1 << 3, 0, 0, 0, 0, 0, 255, b'n'],
+        );
+        assert!(refused.ends_with("ends inside a member"), "{refused}");
+    }
+
+    #[test]
     fn a_gzip_stream_of_two_members_reads_as_one() {
         let given = [given("format", "gzip")];
-        let mut two = prepared(NAME, Stage::Send, &given, b"one ").expect("first");
-        two.extend(prepared(NAME, Stage::Send, &given, b"two").expect("second"));
-        let back = prepared(NAME, Stage::Receive, &given, &two).expect("both");
+        let mut two = compressed("gzip", b"one ");
+        two.extend(compressed("gzip", b"two"));
+        let back =
+            prepared(NAME, Stage::Receive, &given, &two).expect("both members should decompress");
         assert_eq!(back, b"one two");
     }
 }

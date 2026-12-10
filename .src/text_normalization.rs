@@ -7,10 +7,13 @@
 use std::io::{Read, Write};
 
 use crate::declaration::{TEXT_NORMALIZATION as NAME, TEXT_NORMALIZATION_UNIT};
-use crate::{CHUNK, Prepare, PrepareError, PrepareUnit, Stage, Values};
+use crate::{CHUNK, Prepare, PrepareError, PrepareUnit, Stage, Values, filled, overfilled};
 use xcore::kept::Kept;
 
 const MARK: &[u8] = b"\xEF\xBB\xBF";
+
+/// Room for a piece written, its line endings grown by half.
+const WRITTEN: usize = CHUNK + CHUNK / 2;
 
 /// Text normalization, as the standard module declares it.
 pub const UNIT: PrepareUnit = PrepareUnit::new(TEXT_NORMALIZATION_UNIT, open);
@@ -36,9 +39,12 @@ struct TextNormalization {
     kept: Kept<(Vec<u8>, Vec<u8>)>,
 }
 
-// The shape every unit's open has (`node::unit::Unit`); this one refuses
+// The shape every unit's open has (`node::unit::Open`); this one refuses
 // nothing its declaration has not refused already.
-#[allow(clippy::unnecessary_wraps)]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the shape every unit's open has, node::unit::Open"
+)]
 fn open(_: Stage, values: &Values) -> Result<Box<dyn Prepare>, String> {
     Ok(Box::new(TextNormalization {
         mark: match values.text("byte_order_mark") {
@@ -51,7 +57,7 @@ fn open(_: Stage, values: &Values) -> Result<Box<dyn Prepare>, String> {
             "crlf" => Ending::CrLf,
             _ => Ending::Keep,
         },
-        kept: Kept::new(|| (vec![0u8; CHUNK], Vec::with_capacity(CHUNK + CHUNK / 2))),
+        kept: Kept::new(|| (vec![0u8; CHUNK], Vec::with_capacity(WRITTEN))),
     }))
 }
 
@@ -75,36 +81,41 @@ impl TextNormalization {
         output: &mut dyn Write,
     ) -> Result<(), PrepareError> {
         let failed = |failed: std::io::Error| PrepareError::of_io(NAME, &failed);
-        let mut held = 0;
+        let mut held = 0usize;
         // The first three bytes decide the mark; a short Stream is all of it.
         while held < MARK.len() {
-            let read = input.read(&mut chunk[held..]).map_err(failed)?;
+            let room = chunk.get_mut(held..).ok_or_else(|| failed(overfilled()))?;
+            let read = input.read(room).map_err(failed)?;
             if read == 0 {
                 break;
             }
-            held += read;
+            held = held.checked_add(read).ok_or_else(|| failed(overfilled()))?;
         }
-        let marked = chunk[..held].starts_with(MARK);
-        let skip = match self.mark {
-            Mark::Remove if marked => MARK.len(),
-            Mark::Add if !marked => {
-                output.write_all(MARK).map_err(failed)?;
-                0
+        let first = filled(chunk, held).map_err(failed)?;
+        let first = match self.mark {
+            Mark::Keep => first,
+            Mark::Remove => first.trim_prefix(MARK),
+            Mark::Add => {
+                if !first.starts_with(MARK) {
+                    output.write_all(MARK).map_err(failed)?;
+                }
+                first
             }
-            _ => 0,
         };
         let mut lines = Lines {
             ending: self.ending,
             after_cr: false,
             written,
         };
-        lines.write(&chunk[skip..held], output).map_err(failed)?;
+        lines.write(first, output).map_err(failed)?;
         loop {
             let read = input.read(chunk).map_err(failed)?;
             if read == 0 {
                 break;
             }
-            lines.write(&chunk[..read], output).map_err(failed)?;
+            lines
+                .write(filled(chunk, read).map_err(failed)?, output)
+                .map_err(failed)?;
         }
         lines.finish(output).map_err(failed)
     }
@@ -138,7 +149,7 @@ impl Lines<'_> {
         output.write_all(self.written)
     }
 
-    fn finish(&mut self, output: &mut dyn Write) -> std::io::Result<()> {
+    fn finish(&self, output: &mut dyn Write) -> std::io::Result<()> {
         if self.ending == Ending::Lf && self.after_cr {
             output.write_all(b"\r")?;
         }
@@ -157,7 +168,7 @@ mod tests {
             .iter()
             .map(|(name, value)| given(*name, *value))
             .collect();
-        prepared(NAME, Stage::Receive, &pairs, input).expect("normalized")
+        prepared(NAME, Stage::Receive, &pairs, input).expect("the text should normalize")
     }
 
     #[test]
@@ -204,7 +215,7 @@ mod tests {
         // The first piece is CHUNK bytes and ends on the CR.
         let given = [given("line_ending", "lf")];
         assert_eq!(
-            prepared(NAME, Stage::Send, &given, &input).expect("normalized"),
+            prepared(NAME, Stage::Send, &given, &input).expect("the text should normalize"),
             expected
         );
     }
