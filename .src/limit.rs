@@ -37,7 +37,7 @@ pub(crate) struct Tally {
 
 /// A step's limit: its `ceiling` and its `ratio`, as its settings say.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Limit {
+pub struct Limit {
     ceiling: u64,
     ratio: u64,
 }
@@ -48,8 +48,50 @@ impl Limit {
         Self::new(setting("ceiling"), setting("ratio"))
     }
 
-    pub(crate) const fn new(ceiling: u64, ratio: u64) -> Self {
+    /// The output ceiling and expansion ratio for one preparation step.
+    #[must_use]
+    pub const fn new(ceiling: u64, ratio: u64) -> Self {
         Self { ceiling, ratio }
+    }
+}
+
+impl Limit {
+    /// Stream a decoder's output while accounting for the input it consumed
+    /// since the previous write. Check each piece before passing it on.
+    ///
+    /// # Errors
+    /// A read, write or expansion check failed.
+    pub fn copy_expanded(
+        self,
+        decoded: &mut dyn Read,
+        output: &mut dyn Write,
+        consumed: impl FnMut() -> usize,
+    ) -> io::Result<()> {
+        let mut writer = Expanded {
+            output,
+            consumed,
+            tally: Tally::new(self),
+        };
+        io::copy(decoded, &mut writer)?;
+        writer.flush()
+    }
+}
+
+struct Expanded<'a, F> {
+    output: &'a mut dyn Write,
+    consumed: F,
+    tally: Tally,
+}
+
+impl<F: FnMut() -> usize> Write for Expanded<'_, F> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.tally.add((self.consumed)(), bytes.len())?;
+        self.output.write_all(bytes)?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.output.flush()
     }
 }
 
@@ -127,6 +169,23 @@ impl Write for Bounded<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decoder_output_is_checked_before_it_reaches_the_sink() {
+        let mut out = Vec::new();
+        let limit = Limit::new(4, 2);
+        limit
+            .copy_expanded(&mut &b"four"[..], &mut out, || 2)
+            .expect("exact");
+        limit
+            .copy_expanded(&mut &b"extra"[..], &mut out, || 2)
+            .expect_err("over");
+        assert_eq!(out, b"four");
+        let mut compressed = io::repeat(0).take(RATIO_FLOOR + 1);
+        Limit::new(2 * RATIO_FLOOR, 2)
+            .copy_expanded(&mut compressed, &mut io::sink(), || 0)
+            .expect_err("ratio");
+    }
 
     #[test]
     fn the_ceiling_holds_always_and_the_ratio_past_the_floor() {

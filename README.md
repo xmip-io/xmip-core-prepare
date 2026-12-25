@@ -27,8 +27,8 @@ are built and proven by their own tests and `xmip-core-unit`'s.
 | `CharacterEncoding` | reads the far end's encoding into UTF-8 on receive, writes it on send | `encoding`, any WHATWG (Web Hypertext Application Technology Working Group) label or `utf-16le`, `utf-16be`, `utf-32le`, `utf-32be`; `direction` |
 | `TransferEncoding` | decodes Base 64 on receive, encodes it on send | `format` base64 or base64url; `line_length`; `direction` |
 | `TextNormalization` | keeps, removes or adds the byte order mark, rewrites line endings | `byte_order_mark`; `line_ending` |
-| `Encryption` | decrypts on receive, encrypts on send | `format` openpgp, cms, jose; `engine`; `key`; `recipients`; `direction` |
-| `Signature` | verifies on receive, signs on send | `format`; `engine`; `key`; `signers`; `direction` |
+| `Encryption` | decrypts on receive, encrypts on send | `format` openpgp, cms, jose; `engine`; `key`; `recipients`; `ceiling` and `ratio` for compressed input; `direction` |
+| `Signature` | verifies on receive, signs on send | `format`; `engine`; `key`; `signers`; `ceiling` and `ratio` for compressed input; `direction` |
 
 **Every unit streams.** A unit reads its input a piece at a time and writes
 its output as it goes, so none holds the whole Stream: `tests/bounded.rs`

@@ -25,6 +25,27 @@ const fn direction(ways: &'static [&'static str]) -> Setting {
     }
 }
 
+const CEILING: Setting = Setting {
+    name: "ceiling",
+    kind: Kind::Integer {
+        minimum: 1,
+        maximum: i64::MAX,
+    },
+    presence: Presence::Default(Fixed::Integer(1 << 30)),
+    meaning: "The most bytes one Stream decompresses to; 1 GiB unless set.",
+    applies: Applies::Both,
+};
+const RATIO: Setting = Setting {
+    name: "ratio",
+    kind: Kind::Integer {
+        minimum: 1,
+        maximum: 1_000_000,
+    },
+    presence: Presence::Default(Fixed::Integer(200)),
+    meaning: "The most bytes made per byte read, once a MiB is out; 200 unless set.",
+    applies: Applies::Both,
+};
+
 /// Compression's name, as a step names it.
 pub const COMPRESSION: &str = "Compression";
 /// The compression formats.
@@ -63,26 +84,8 @@ pub const COMPRESSION_UNIT: &Declaration = &Declaration {
                 meaning: "The zip entry read, the first where none is named, or the name written.",
                 applies: Applies::Both,
             },
-            Setting {
-                name: "ceiling",
-                kind: Kind::Integer {
-                    minimum: 1,
-                    maximum: i64::MAX,
-                },
-                presence: Presence::Default(Fixed::Integer(1 << 30)),
-                meaning: "The most bytes one Stream decompresses to; 1 GiB unless set.",
-                applies: Applies::Both,
-            },
-            Setting {
-                name: "ratio",
-                kind: Kind::Integer {
-                    minimum: 1,
-                    maximum: 1_000_000,
-                },
-                presence: Presence::Default(Fixed::Integer(200)),
-                meaning: "The most bytes made per byte read, once a MiB is out; 200 unless set.",
-                applies: Applies::Both,
-            },
+            CEILING,
+            RATIO,
             direction(&["decompress", "compress"]),
         ],
     },
@@ -215,6 +218,8 @@ pub const ENCRYPTION_UNIT: &Declaration = &Declaration {
         settings: &[
             FORMAT,
             ENGINE,
+            CEILING,
+            RATIO,
             Setting {
                 name: "key",
                 kind: Kind::Address,
@@ -244,6 +249,8 @@ pub const SIGNATURE_UNIT: &Declaration = &Declaration {
         settings: &[
             FORMAT,
             ENGINE,
+            CEILING,
+            RATIO,
             Setting {
                 name: "key",
                 kind: Kind::Address,

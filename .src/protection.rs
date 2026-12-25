@@ -14,6 +14,7 @@ use std::path::PathBuf;
 
 use crate::declaration::{ENCRYPTION, SIGNATURE};
 use crate::direction::Direction;
+pub use crate::limit::Limit;
 use crate::{Prepare, PrepareError, Stage, Values};
 
 /// The keys a step names, read when it is opened.
@@ -42,6 +43,7 @@ pub trait ProtectionEngine: Send + Sync {
         &self,
         direction: Direction,
         keys: &Keys,
+        limit: Limit,
     ) -> Result<Box<dyn Prepare>, PrepareError>;
 
     /// Signature opened: verifying `Inward`, signing `Outward`.
@@ -52,6 +54,7 @@ pub trait ProtectionEngine: Send + Sync {
         &self,
         direction: Direction,
         keys: &Keys,
+        limit: Limit,
     ) -> Result<Box<dyn Prepare>, PrepareError>;
 }
 
@@ -125,7 +128,7 @@ fn encryption(
         Direction::Outward if keys.theirs.is_empty() => Err(PrepareError::new(format!(
             "{ENCRYPTION}: encrypting needs the `recipients`"
         ))),
-        _ => engine(ENCRYPTION, engines, values)?.encryption(direction, &keys),
+        _ => engine(ENCRYPTION, engines, values)?.encryption(direction, &keys, Limit::of(values)),
     }
 }
 
@@ -159,6 +162,6 @@ fn signature(
         Direction::Outward if keys.own.is_none() => Err(PrepareError::new(format!(
             "{SIGNATURE}: signing needs this end's `key`"
         ))),
-        _ => engine(SIGNATURE, engines, values)?.signature(direction, &keys),
+        _ => engine(SIGNATURE, engines, values)?.signature(direction, &keys, Limit::of(values)),
     }
 }
