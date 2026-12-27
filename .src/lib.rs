@@ -47,6 +47,8 @@ pub mod text_normalization;
 #[cfg(feature = "units")]
 pub mod transfer_encoding;
 #[cfg(feature = "units")]
+mod whole;
+#[cfg(feature = "units")]
 mod zip;
 
 pub use declaration::{DECLARATIONS, EVERY_STAGE};

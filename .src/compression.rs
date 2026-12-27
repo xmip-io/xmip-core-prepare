@@ -25,6 +25,7 @@ use crate::declaration::{COMPRESSION as NAME, COMPRESSION_UNIT};
 use crate::deflate::{deflate, inflate};
 use crate::direction::Direction;
 use crate::limit::{Bounded, Compressed, Limit, Tally};
+use crate::whole::Whole;
 use crate::{CHUNK, Prepare, PrepareError, PrepareUnit, Stage, Values, copy, gzip, zip};
 use xcore::kept::Kept;
 use xcore::kept::Reading;
@@ -153,11 +154,15 @@ impl Prepare for Compression {
             // declared and not implemented, and panic. The declaration says
             // so of `level`.
             Coder::Made => {
+                let (mut read, mut written) = (Whole::over(input), Whole::over(&mut *output));
                 ruzstd::encoding::compress(
-                    &mut *input,
-                    &mut *output,
+                    &mut read,
+                    &mut written,
                     ruzstd::encoding::CompressionLevel::Fastest,
                 );
+                read.whole()
+                    .and_then(|()| written.whole())
+                    .map_err(|failed| PrepareError::of_io(NAME, &failed))?;
                 output
                     .flush()
                     .map_err(|failed| PrepareError::of_io(NAME, &failed))
@@ -229,6 +234,64 @@ impl Compression {
 mod tests {
     use super::*;
     use crate::prepared;
+
+    /// A Stream that fails once `left` bytes went through it.
+    struct Failing {
+        left: usize,
+    }
+
+    impl Failing {
+        fn takes(&mut self, asked: usize) -> std::io::Result<usize> {
+            let taken = asked.min(self.left);
+            self.left -= taken;
+            if taken == 0 {
+                return Err(std::io::Error::other("the far end went"));
+            }
+            Ok(taken)
+        }
+    }
+
+    impl Read for Failing {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            self.takes(into.len())
+        }
+    }
+
+    impl Write for Failing {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.takes(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_stream_that_fails_is_refused_and_never_a_panic() {
+        for format in crate::declaration::COMPRESSION_FORMATS {
+            for left in [0, 1, 300_000] {
+                let unit = crate::open(NAME, Stage::Send, &[given("format", *format)])
+                    .expect("the unit should open");
+                let refused = unit
+                    .prepare(&mut Failing { left }, &mut Vec::new())
+                    .expect_err("a Stream cut short should refuse");
+                assert!(
+                    refused.to_string().contains("the far end went"),
+                    "{format}, read, {left}: {refused}"
+                );
+            }
+            let unit = crate::open(NAME, Stage::Send, &[given("format", *format)])
+                .expect("the unit should open");
+            let refused = unit
+                .prepare(&mut &TEXT[..], &mut Failing { left: 1 })
+                .expect_err("an output that fails should refuse");
+            assert!(
+                refused.to_string().contains("the far end went"),
+                "{format}, written: {refused}"
+            );
+        }
+    }
     use xcore::settings::{Given, given};
 
     const TEXT: &[u8] = b"<Order><Line>one</Line><Line>two</Line></Order>\n";
