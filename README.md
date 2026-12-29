@@ -45,7 +45,10 @@ keep it.
 
 **Strict.** Character Encoding refuses bytes that are not the named
 encoding and a character it cannot write, never replacing one (ADR-0038,
-amendment 2026-09-26); Transfer Encoding refuses a character outside its
+amendment 2026-09-26). A Location says its encoding by its own key,
+`encoding`, and needs no step for it; this one is for text a step beside it
+must read or leave in another encoding, and a Location never gives both
+(ADR-0038, amendment 2026-12-29); Transfer Encoding refuses a character outside its
 alphabet and anything after the padding; Compression refuses what is not
 compressed as named and a zip entry that does not match its check.
 
@@ -64,7 +67,7 @@ step keeps them; zlib's frame is the compressor's own, gzip's is written
 and read here (`gzip.rs`), and so is a zip entry (`zip.rs`), one entry
 being one Stream; zstd is `ruzstd`'s, Rust both ways, where the `zstd`
 crate binds the C library; the WHATWG encodings, Base 64 and the Unicode
-forms are `xmip-core-library-codec`'s (`codec::charset`, the one decoding
+forms are `xmip-core-library-codec`'s (`codec::encoding`, the one decoding
 the XML (Extensible Markup Language) reader's edge reads through too, over
 `encoding_rs`). None reaches a
 network (ADR-0045, amendment 2026-10-22).
