@@ -16,10 +16,9 @@ decides (`Direction`). Each is declared once beside its code as a
 xmip-core's one shape — and opened through that declaration, so the
 standard module's manifest (`xmip-core-unit`) is written from it.
 
-No node runs a prepare unit yet: Preparation Steps on Ports and Locations
-are [decided, not built](../../../../doc/architecture/estate-map.md#artifact-steps),
-and a node refuses to start a Port or Location that attaches one. The units
-are built and proven by their own tests and `xmip-core-unit`'s.
+A node opens every Preparation Step its Ports and Locations attach as it
+starts, and refuses to start where one does not open
+([built, in the assembled service](../../../../doc/architecture/estate-map.md#artifact-steps)).
 
 | Unit | Does | Settings |
 | --- | --- | --- |
@@ -57,7 +56,7 @@ compressed as named and a zip entry that does not match its check.
 passed over or chosen, zlib's, raw deflate's and zstd's — counts against the
 step's `ceiling`, 1 GiB unless set, and once a mebibyte is out against its
 `ratio`, 200 bytes made per byte read unless set, both refused through
-`codec::ceiling::within`. Both are defaults only: a step whose partner sends
+`codec::ceiling::within`. Both are defaults only: a step whose Party sends
 larger Streams, or ones that compress better, sets its own. A gzip member's
 name or comment is read to 64 KiB at most.
 
